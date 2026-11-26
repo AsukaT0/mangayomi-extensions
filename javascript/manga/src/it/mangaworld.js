@@ -34,6 +34,7 @@ class DefaultExtension extends MProvider {
     }
     async parseMangaList(url) {
         const res = await this.client.get(url);
+        console.log(res.body);
         const json = this.getMangas.exec(res.body)[1];
         let mangas = JSON.parse(json).map(manga => ({
             name: manga.title,
