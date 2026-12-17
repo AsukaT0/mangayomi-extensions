@@ -1,13 +1,13 @@
 const mangayomiSources = [{
     "name": "AnimeUnity",
     "lang": "it",
-    "baseUrl": "https://animeunity.cx",
+    "baseUrl": "https://animeunity.cv",
     "apiUrl": "",
-    "iconUrl": "https://animeunity.cx/icon/apple-touch-icon.png",
+    "iconUrl": "https://animeunity.cv/icon/apple-touch-icon.png",
     "typeSource": "single",
     "isManga": false,
     "itemType": 1,
-    "version": "0.1.4",
+    "version": "0.1.5",
     "dateFormat": "",
     "dateFormatLocale": "",
     "pkgPath": "anime/src/it/animeunity.js"
