@@ -2,7 +2,7 @@ const mangayomiSources = [{
     "name": "Mangalib",
     "lang": "ru",
     "baseUrl": "https://mangalib.org/ru",
-    "apiUrl": "https://api.mangalib.me/api",
+    "apiUrl": "https://api.cdnlibs.org/api",
     "iconUrl": "https://mangalib.org/static/images/logo/ml/icon-180.png",
     "typeSource": "single",
     "isManga": true,
@@ -23,10 +23,13 @@ class DefaultExtension extends MProvider {
     constructor () {
         super();
         this.client = new Client();
+        this.api = "https://api.cdnlibs.org/api"
         this.apiHeaders = {
             'accept': '*/*',
-            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'};
-        this.getFilterUrl = this.source.apiUrl + '/constants?fields[]=genres&fields[]=tags&fields[]=types&fields[]=scanlateStatus&fields[]=status&fields[]=format&fields[]=ageRestriction';
+            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            "Site-Id": "1",
+            "Referer": "https://mangalib.me/"};
+        this.getFilterUrl = this.api + '/constants?fields[]=genres&fields[]=tags&fields[]=types&fields[]=scanlateStatus&fields[]=status&fields[]=format&fields[]=ageRestriction';
     }
     parseStatus(status) {
         return {
@@ -48,13 +51,13 @@ class DefaultExtension extends MProvider {
         return { "list": mangas, "hasNextPage": json.meta.has_next_page };
     }
     async getPopular(page) {
-        return await this.parseMangaList(this.source.apiUrl + `/manga?page=${page}`);
+        return await this.parseMangaList(this.api + `/manga?site_id%5B0%5D=1&page=${page}`);
     }
     async getLatestUpdates(page) {
-        return await this.parseMangaList(this.source.apiUrl + `/manga?page=${page}&sort_by=last_chapter_at`);
+        return await this.parseMangaList(this.api + `/manga?site_id%5B0%5D=1&page=${page}&sort_by=last_chapter_at`);
     }
     async search(query, page, filters) {
-        let url = `${this.source.apiUrl}/manga?q=${encodeURIComponent(query)}`
+        let url = `${this.api}/manga?q=${encodeURIComponent(query)}`
         // Search sometimes failed because filters were empty. I experienced this mostly on android...
         if (!filters || filters.length == 0) {
             return await this.parseMangaList(url + `&page=${page}`);
@@ -110,20 +113,19 @@ class DefaultExtension extends MProvider {
         return await this.parseMangaList(url + `&page=${page}`);
     }
     async getDetail(url) {
-        const infoRes = await this.client.get(`${this.source.apiUrl}/manga/${url}?fields[]=chap_count&fields[]=summary&fields[]=genres&fields[]=authors&fields[]=artists`, this.apiHeaders);
-        const chapterRes = await this.client.get(`${this.source.apiUrl}/manga/${url}/chapters`, this.apiHeaders);
+        const infoRes = await this.client.get(`${this.api}/manga/${url}?fields%5B0%5D=background&fields%5B1%5D=eng_name&fields%5B2%5D=otherNames&fields%5B3%5D=summary&fields%5B4%5D=releaseDate&fields%5B5%5D=country&fields%5B6%5D=type_id&fields%5B7%5D=caution&fields%5B8%5D=views&fields%5B9%5D=close_view&fields%5B10%5D=rate_avg&fields%5B11%5D=rate&fields%5B12%5D=genres&fields%5B13%5D=tags&fields%5B14%5D=teams&fields%5B15%5D=user&fields%5B16%5D=franchise&fields%5B17%5D=authors&fields%5B18%5D=publisher&fields%5B19%5D=userRating&fields%5B20%5D=moderated&fields%5B21%5D=metadata&fields%5B22%5D=metadata.count&fields%5B23%5D=metadata.close_comments&fields%5B24%5D=translation_quality_rating&fields%5B25%5D=manga_status_id&fields%5B26%5D=chap_count&fields%5B27%5D=status_id&fields%5B28%5D=extra_release_status&fields%5B29%5D=artists&fields%5B30%5D=format`, this.apiHeaders);
+        const chapterRes = await this.client.get(`${this.api}/manga/${url}/chapters`, this.apiHeaders);
         
         const info = JSON.parse(infoRes.body).data;
         const chapters = JSON.parse(chapterRes.body).data;
-        const chapterBaseUrl = `${this.source.apiUrl}/manga/${url}/chapter`;
-        
+        const chapterBaseUrl = `${this.api}/manga/${url}/chapter`;
         return {
             name: info.name,
             imageUrl: info.cover.default,
             author: info.authors.map(x => x.name).join(', '),
             artist: info.artists.map(x => x.name).join(', '),
             status: this.parseStatus(info.status.label),
-            description: info.summary,
+            description: info.summary.content[0].content[0].text,
             genre: info.genres.map(x => x.name),
             chapters: chapters.map(c => ({
                 name: `Том ${c.volume} Глава ${c.number}` + (c.name ? `: ${c.name}` : ''),
@@ -137,12 +139,13 @@ class DefaultExtension extends MProvider {
     async getPageList(url) {
         const serverId = new SharedPreferences().get('imageServer');
 
-        let res = await this.client.get(`${this.source.apiUrl}/constants?fields[]=imageServers`, this.apiHeaders);
+        let res = await this.client.get(`${this.api}/constants?fields[]=imageServers`, this.apiHeaders);
         const imageServers = JSON.parse(res.body).data.imageServers;
         const imageServer = imageServers.find(x => x.id == serverId).url;
 
         res = await this.client.get(url, this.apiHeaders);
         const chapter = JSON.parse(res.body).data;
+        //throw new Error(JSON.stringify(chapter))
         return chapter.pages.map(img => ({url: imageServer + img.url, headers: this.apiHeaders}));
     }
     getFilterList() {
