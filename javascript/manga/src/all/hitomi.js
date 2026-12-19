@@ -8,7 +8,7 @@ const mangayomiSources = [{
     "itemType": 0,
     "isNsfw": true,
     "version": "0.0.1",
-    "pkgPath": "",
+    "pkgPath": "manga/src/all/hitomi.js",
     "notes": ""
 }];
 class DefaultExtension extends MProvider {

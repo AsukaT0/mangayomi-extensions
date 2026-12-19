@@ -117,7 +117,7 @@ class Source {
 }
 
 const rawRepoUrl =
-    "https://raw.githubusercontent.com/fabianoridolfi/mangayomi-extensions";
-const branchName = "develop";
+    "https://raw.githubusercontent.com/AsukaT0/mangayomi-extensions";
+const branchName = "ext-dev";
 
 enum ItemType { manga, anime, novel }
