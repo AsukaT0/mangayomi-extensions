@@ -7,7 +7,7 @@ const mangayomiSources = [{
     "typeSource": "single",
     "isManga": false,
     "itemType": 1,
-    "version": "0.1.5",
+    "version": "0.1.6",
     "dateFormat": "",
     "dateFormatLocale": "",
     "pkgPath": "anime/src/it/animeunity.js"
@@ -149,126 +149,338 @@ class DefaultExtension extends MProvider {
     }
 
     // For anime episode video list
-    async getVideoList(urls) {
-
+    async getVideoList_without_download(urls) {
+        const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
         const langSort = ["jpn", "chn", "kor", "eng", "ita"];
-
-        const items = JSON.parse(urls).sort(
-            (a, b) => langSort.indexOf(a.language) - langSort.indexOf(b.language)
-        );
-
-        const videos = [];
-        for (const item of items) {
-            const url = item.url;
-            const lang = item.language;
-            const res = await this.client.get(
-                this.source.baseUrl + url,
-                { 
-                    "Accept": "text/html, application/xhtml+xml"
-                }
-            );
-            const doc = new Document(res.body);
-
-            const raw = doc.selectFirst('#app').attr('data-page');
-            const data = JSON.parse(raw);
-
-            const vixcloudHeaders = {
-                'referer': this.source.baseUrl,
-            };
-            const vixcloudUrl = data.props.embedUrl;
-            const vixcloudRes = await this.client.get(vixcloudUrl, vixcloudHeaders);
-            const htmlContent = vixcloudRes.body;
-
-            const idMatch = htmlContent.match(/id:\s*['"]([^'"]+)['"]/);
-            const tokenMatch = htmlContent.match(/['"]token['"]:\s*['"]([^'"]+)['"]/);
-            const expiresMatch = htmlContent.match(/['"]expires['"]:\s*['"]([^'"]+)['"]/);
-            const canPlayFHDMatch = htmlContent.match(/window\.canPlayFHD\s*=\s*(true|false)/);
-            const downloadUrlMatch = htmlContent.match(/window\.downloadUrl\s*=\s*'([^']+)'/);
-
-            const downloadUrl = downloadUrlMatch ? downloadUrlMatch[1] : null;
-
-            if (!idMatch || !tokenMatch || !expiresMatch) {
-                if (downloadUrl) {
-                    return [{"url": downloadUrl, "originalUrl": downloadUrl, "quality": null, "headers": null}];
-                }
-
-                throw new Error("Impossibile estrarre id/token/expires dal player");
-            }
-    
-            const id = idMatch[1];
-            const token = tokenMatch[1];
-            const expires = expiresMatch[1];
-            const canPlayFHD = canPlayFHDMatch ? canPlayFHDMatch[1] === 'true' : false;
-
-            const headers = {
-                'referer': vixcloudUrl,
-            };
-
-            const reqUrl = `https://vixcloud.cc/playlist/${id}?token=${token}&expires=${expires}&h=${canPlayFHD ? '1' : '0'}`;
-            const secRes = await this.client.get(reqUrl, headers);
-            const master = secRes.body;
-
-            // Parsing della master playlist
-            const lines = master.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
-
-            for (let i = 0; i < lines.length; i++) {
-                if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
-
-                const info = lines[i];
-                const streamUrl = lines[i + 1];
-                if (!streamUrl || streamUrl.startsWith('#')) continue;
-
-                const resMatch = info.match(/RESOLUTION=\d+x(\d+)/);
-                const bwMatch = info.match(/BANDWIDTH=(\d+)/);
-                const height = resMatch ? parseInt(resMatch[1]) : 0;
-                const bandwidth = bwMatch ? parseInt(bwMatch[1]) : 0;
-
-                videos.push({
-                    url: streamUrl + "#.m3u8",
-                    originalUrl: streamUrl + "#.m3u8",
-                    quality: `${lang} - ${height ? `${height}p` : "Auto"}`,
-                    headers: headers,
-                    _lang: lang,
-                    _height: height,
-                    _bandwidth: bandwidth,
-                });
-            }
-        }
-
-        const langRank  = l => {
+        const langRank = l => {
             const i = langSort.indexOf(l);
             return i === -1 ? langSort.length : i;
         };
+        const originOf = u => (u.match(/^https?:\/\/[^\/]+/) || [""])[0];
 
-        // Ordina dalla qualità più alta alla più bassa
+        const items = JSON.parse(urls).sort((a, b) => langRank(a.language) - langRank(b.language));
+
+        const videos = [];
+        const errors = [];
+
+        for (const item of items) {
+            const lang = item.language;
+
+            try {
+                // 1) Pagina AnimeUnity -> URL dell'embed
+                const res = await this.client.get(this.source.baseUrl + item.url, {
+                    "Accept": "text/html, application/xhtml+xml",
+                    "User-Agent": UA,
+                    "Referer": this.source.baseUrl + "/",
+                });
+                const doc = new Document(res.body);
+                const data = JSON.parse(doc.selectFirst('#app').attr('data-page'));
+                const embedUrl = data.props.embedUrl;
+                const origin = originOf(embedUrl);
+
+                // 2) Pagina embed VixCloud
+                const embedRes = await this.client.get(embedUrl, {
+                    "Referer": this.source.baseUrl + "/",
+                    "User-Agent": UA,
+                });
+                const html = embedRes.body;
+
+                const downloadUrlMatch = html.match(/window\.downloadUrl\s*=\s*'([^']+)'/);
+                const downloadUrl = downloadUrlMatch ? downloadUrlMatch[1] : null;
+                const canPlayFHDMatch = html.match(/window\.canPlayFHD\s*=\s*(true|false)/);
+                const canPlayFHD = canPlayFHDMatch ? canPlayFHDMatch[1] === "true" : false;
+
+                // 3) URL della master playlist
+                let reqUrl = null;
+                const mpIdx = html.indexOf("masterPlaylist");
+
+                if (mpIdx !== -1) {
+                    const chunk = html.substring(mpIdx, mpIdx + 800);
+                    const baseM = chunk.match(/url:\s*['"]([^'"]+)['"]/);
+                    const tokenM = chunk.match(/['"]token['"]:\s*['"]([^'"]+)['"]/);
+                    const expiresM = chunk.match(/['"]expires['"]:\s*['"]([^'"]+)['"]/);
+
+                    if (baseM && tokenM && expiresM) {
+                        const sep = baseM[1].includes("?") ? "&" : "?";
+                        reqUrl = `${baseM[1]}${sep}token=${tokenM[1]}&expires=${expiresM[1]}`;
+                        if (canPlayFHD) reqUrl += "&h=1";
+                    }
+                }
+
+                if (!reqUrl) {
+                    // Fallback manuale
+                    const idM = html.match(/id:\s*['"]?(\d+)['"]?/);
+                    const tokenM = html.match(/['"]token['"]:\s*['"]([^'"]+)['"]/);
+                    const expiresM = html.match(/['"]expires['"]:\s*['"]([^'"]+)['"]/);
+
+                    if (idM && tokenM && expiresM) {
+                        reqUrl = `${origin}/playlist/${idM[1]}?b=1&token=${tokenM[1]}&expires=${expiresM[1]}`;
+                        if (canPlayFHD) reqUrl += "&h=1";
+                    }
+                }
+
+                // Nessuna playlist ricavabile: usa il link di download, se c'è
+                if (!reqUrl) {
+                    if (downloadUrl) {
+                        videos.push({
+                            url: downloadUrl,
+                            originalUrl: downloadUrl,
+                            quality: `${lang} - Download`,
+                            headers: null,
+                            _lang: lang, _height: 0, _bandwidth: 0,
+                        });
+                        continue;
+                    }
+                    throw new Error("playlist non trovata nell'embed");
+                }
+
+                // 4) Master playlist
+                const headers = {
+                    "Referer": embedUrl,
+                    "User-Agent": UA,
+                };
+                const secRes = await this.client.get(reqUrl, {
+                    ...headers,
+                    "Accept": "*/*",
+                });
+                if (secRes.statusCode !== 200) {
+                    throw new Error(`playlist HTTP ${secRes.statusCode}`);
+                }
+
+                const lines = secRes.body
+                    .split(/\r?\n/)
+                    .map(l => l.trim())
+                    .filter(l => l.length > 0);
+
+                let found = 0;
+                for (let i = 0; i < lines.length; i++) {
+                    if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue;
+
+                    const streamLine = lines[i + 1];
+                    if (!streamLine || streamLine.startsWith("#")) continue;
+
+                    const resM = lines[i].match(/RESOLUTION=\d+x(\d+)/);
+                    const bwM = lines[i].match(/BANDWIDTH=(\d+)/);
+                    const height = resM ? parseInt(resM[1]) : 0;
+                    const bandwidth = bwM ? parseInt(bwM[1]) : 0;
+
+                    const streamUrl = streamLine.startsWith("http")
+                        ? streamLine
+                        : origin + (streamLine.startsWith("/") ? "" : "/") + streamLine;
+
+                    videos.push({
+                        url: streamUrl + "#.m3u8",
+                        originalUrl: streamUrl + "#.m3u8",
+                        quality: `${lang} - ${height ? height + "p" : "Auto"}`,
+                        headers: headers,
+                        _lang: lang,
+                        _height: height,
+                        _bandwidth: bandwidth,
+                    });
+                    found++;
+                }
+
+                // Nessuna variante: restituisce la master (il player sceglie da solo)
+                if (found === 0) {
+                    videos.push({
+                        url: reqUrl + "#.m3u8",
+                        originalUrl: reqUrl + "#.m3u8",
+                        quality: `${lang} - Auto`,
+                        headers: headers,
+                        _lang: lang,
+                        _height: 0,
+                        _bandwidth: 0,
+                    });
+                }
+            } catch (e) {
+                errors.push(`${lang}: ${e.message || e}`);
+            }
+        }
+
+        if (videos.length === 0) {
+            throw new Error("Nessun video trovato. " + errors.join(" | "));
+        }
+
+        // Lingua preferita prima, poi qualità decrescente
         videos.sort((a, b) =>
             langRank(a._lang) - langRank(b._lang) ||
             b._height - a._height ||
             b._bandwidth - a._bandwidth
         );
 
-        // //Replace best quality with downloadable video
-        // if (downloadUrl && videos.length > 0)
-        // {
-        //     videos[0].originalUrl = downloadUrl;
-        //     videos[0].url = downloadUrl;
-        // }
+        return videos.map(({ _lang, _height, _bandwidth, ...v }) => v);
+    }
 
-        // Rimuove i campi di servizio
-        const result = videos.map(({ _lang, _height, _bandwidth, ...v }) => v);
+    async getVideoList(urls) {
+        // const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+        const langSort = ["jpn", "chn", "kor", "eng", "ita"];
+        const langRank = l => {
+            const i = langSort.indexOf(l);
+            return i === -1 ? langSort.length : i;
+        };
+        const originOf = u => (u.match(/^https?:\/\/[^\/]+/) || [""])[0];
 
-        // Se il parsing non trova varianti, restituisce la master stessa
-        // (ffmpeg/mpv sanno gestirla e scegliere in automatico)
-        if (result.length === 0) {
-            return [{
-                url: reqUrl + "#.m3u8",
-                originalUrl: reqUrl + "#.m3u8",
-                quality: "Auto",
-                headers: headers,
-            }];
+        const items = JSON.parse(urls).sort((a, b) => langRank(a.language) - langRank(b.language));
+
+        const videos = [];
+        const errors = [];
+
+        for (const item of items) {
+            const lang = item.language;
+
+            try {
+                // 1) Pagina AnimeUnity -> URL dell'embed
+                const res = await this.client.get(this.source.baseUrl + item.url, {
+                    "Accept": "text/html, application/xhtml+xml",
+                    // "User-Agent": UA,
+                    "Referer": this.source.baseUrl + "/",
+                });
+                const doc = new Document(res.body);
+                const data = JSON.parse(doc.selectFirst('#app').attr('data-page'));
+                const embedUrl = data.props.embedUrl;
+                const origin = originOf(embedUrl);
+
+                // 2) Pagina embed VixCloud
+                const embedRes = await this.client.get(embedUrl, {
+                    "Referer": this.source.baseUrl + "/",
+                    // "User-Agent": UA,
+                });
+                const html = embedRes.body;
+
+                const canPlayFHDMatch = html.match(/window\.canPlayFHD\s*=\s*(true|false)/);
+                const canPlayFHD = canPlayFHDMatch ? canPlayFHDMatch[1] === "true" : false;
+
+                const headers = {
+                    "Referer": embedUrl,
+                    // "User-Agent": UA,
+                };
+
+                // 3) Download diretto (mp4): prima scelta
+                const downloadUrlMatch = html.match(/window\.downloadUrl\s*=\s*['"]([^'"]+)['"]/);
+                const downloadUrl = downloadUrlMatch ? downloadUrlMatch[1] : null;
+
+                if (downloadUrl) {
+                    // La risoluzione è nel path: .../1080p.mp4?token=...
+                    const hM = downloadUrl.match(/\/(\d{3,4})p\.mp4/);
+                    const dlHeight = hM ? parseInt(hM[1]) : 0;
+
+                    videos.push({
+                        url: downloadUrl,
+                        originalUrl: downloadUrl,
+                        quality: `${lang} - ${dlHeight ? dlHeight + "p" : "Max"} (MP4)`,
+                        headers: headers,
+                        _lang: lang,
+                        _mp4: 1,
+                        _height: dlHeight,
+                        _bandwidth: 0,
+                    });
+                }
+
+                // 4) Master playlist HLS: alternativa / fallback
+                try {
+                    let reqUrl = null;
+                    const mpIdx = html.indexOf("masterPlaylist");
+
+                    if (mpIdx !== -1) {
+                        const chunk = html.substring(mpIdx, mpIdx + 800);
+                        const baseM = chunk.match(/url:\s*['"]([^'"]+)['"]/);
+                        const tokenM = chunk.match(/['"]token['"]:\s*['"]([^'"]+)['"]/);
+                        const expiresM = chunk.match(/['"]expires['"]:\s*['"]([^'"]+)['"]/);
+
+                        if (baseM && tokenM && expiresM) {
+                            const sep = baseM[1].includes("?") ? "&" : "?";
+                            reqUrl = `${baseM[1]}${sep}token=${tokenM[1]}&expires=${expiresM[1]}`;
+                            if (canPlayFHD) reqUrl += "&h=1";
+                        }
+                    }
+
+                    if (!reqUrl) {
+                        const idM = html.match(/id:\s*['"]?(\d+)['"]?/);
+                        const tokenM = html.match(/['"]token['"]:\s*['"]([^'"]+)['"]/);
+                        const expiresM = html.match(/['"]expires['"]:\s*['"]([^'"]+)['"]/);
+
+                        if (idM && tokenM && expiresM) {
+                            reqUrl = `${origin}/playlist/${idM[1]}?b=1&token=${tokenM[1]}&expires=${expiresM[1]}`;
+                            if (canPlayFHD) reqUrl += "&h=1";
+                        }
+                    }
+
+                    if (!reqUrl) throw new Error("playlist non trovata nell'embed");
+
+                    const secRes = await this.client.get(reqUrl, { ...headers, "Accept": "*/*" });
+                    if (secRes.statusCode !== 200) {
+                        throw new Error(`playlist HTTP ${secRes.statusCode}`);
+                    }
+
+                    const lines = secRes.body
+                        .split(/\r?\n/)
+                        .map(l => l.trim())
+                        .filter(l => l.length > 0);
+
+                    let found = 0;
+                    for (let i = 0; i < lines.length; i++) {
+                        if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue;
+
+                        const streamLine = lines[i + 1];
+                        if (!streamLine || streamLine.startsWith("#")) continue;
+
+                        const resM = lines[i].match(/RESOLUTION=\d+x(\d+)/);
+                        const bwM = lines[i].match(/BANDWIDTH=(\d+)/);
+                        const height = resM ? parseInt(resM[1]) : 0;
+                        const bandwidth = bwM ? parseInt(bwM[1]) : 0;
+
+                        const streamUrl = streamLine.startsWith("http")
+                            ? streamLine
+                            : origin + (streamLine.startsWith("/") ? "" : "/") + streamLine;
+
+                        videos.push({
+                            url: streamUrl + "#.m3u8",
+                            originalUrl: streamUrl + "#.m3u8",
+                            quality: `${lang} - ${height ? height + "p" : "Auto"} (HLS)`,
+                            headers: headers,
+                            _lang: lang,
+                            _mp4: 0,
+                            _height: height,
+                            _bandwidth: bandwidth,
+                        });
+                        found++;
+                    }
+
+                    // Nessuna variante: aggiunge la master stessa
+                    if (found === 0) {
+                        videos.push({
+                            url: reqUrl + "#.m3u8",
+                            originalUrl: reqUrl + "#.m3u8",
+                            quality: `${lang} - Auto (HLS)`,
+                            headers: headers,
+                            _lang: lang,
+                            _mp4: 0,
+                            _height: 0,
+                            _bandwidth: 0,
+                        });
+                    }
+                } catch (e) {
+                    // Se c'è l'mp4 non è un errore bloccante
+                    if (!downloadUrl) throw e;
+                }
+            } catch (e) {
+                errors.push(`${lang}: ${e.message || e}`);
+            }
         }
 
-        return result;
+        if (videos.length === 0) {
+            throw new Error("Nessun video trovato. " + errors.join(" | "));
+        }
+
+        // Per lingua: mp4 prima, poi qualità decrescente
+        videos.sort((a, b) =>
+            langRank(a._lang) - langRank(b._lang) ||
+            b._mp4 - a._mp4 ||
+            b._height - a._height ||
+            b._bandwidth - a._bandwidth
+        );
+
+        return videos.map(({ _lang, _mp4, _height, _bandwidth, ...v }) => v);
     }
 
     async search(query, page, filters) {
