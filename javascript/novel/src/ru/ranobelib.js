@@ -7,8 +7,8 @@ const mangayomiSources = [{
     "typeSource": "single",
     "itemType": 2,
     "isNsfw": true,
-    "version": "0.0.1",
-    "pkgPath": "",
+    "version": "0.0.2",
+    "pkgPath": "novel/src/ru/ranobelib.js",
     "notes": ""
 }];
 
